@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>Holographic Solar System</title>
+    <title>Holographic Solar System V2</title>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Rajdhani:wght@300;500&display=swap');
 
@@ -14,6 +14,7 @@
             font-family: 'Rajdhani', sans-serif;
             user-select: none;
             -webkit-user-select: none;
+            cursor: none; /* Hide default mouse cursor */
         }
 
         #canvas-container {
@@ -25,9 +26,77 @@
             z-index: 1;
         }
 
-        /* Hidden video element for MediaPipe */
+        /* --- WEBCAM FEED UI --- */
+        .cam-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 200px;
+            height: 150px;
+            z-index: 100;
+            border: 1px solid #00d2ff;
+            background: rgba(0, 20, 40, 0.8);
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 0 15px rgba(0, 210, 255, 0.3);
+            transform: skewX(-5deg);
+        }
+
+        .cam-header {
+            background: rgba(0, 210, 255, 0.2);
+            color: #00d2ff;
+            font-family: 'Orbitron', sans-serif;
+            font-size: 0.6rem;
+            padding: 4px 8px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            border-bottom: 1px solid #00d2ff;
+        }
+
         #input-video {
-            display: none;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror the webcam */
+            opacity: 0.8;
+        }
+
+        /* --- CURSOR UI --- */
+        #hand-cursor {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 40px;
+            height: 40px;
+            border: 2px solid #00d2ff;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 200;
+            box-shadow: 0 0 10px #00d2ff, inset 0 0 10px #00d2ff;
+            transition: width 0.1s, height 0.1s, border-color 0.1s;
+            display: none; /* Hidden until hand detected */
+        }
+
+        #hand-cursor::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 4px;
+            height: 4px;
+            background: #fff;
+            transform: translate(-50%, -50%);
+            border-radius: 50%;
+        }
+
+        /* Pinching State */
+        #hand-cursor.pinching {
+            border-color: #ff3366;
+            box-shadow: 0 0 15px #ff3366, inset 0 0 15px #ff3366;
+            width: 30px;
+            height: 30px;
+            background: rgba(255, 51, 102, 0.2);
         }
 
         /* HUD & UI */
@@ -123,12 +192,12 @@
             50% { opacity: 1; text-shadow: 0 0 25px #00d2ff; }
             100% { opacity: 0.5; text-shadow: 0 0 10px #00d2ff; }
         }
-        
+       
         #audio-btn {
             position: absolute;
             top: 20px;
             right: 20px;
-            z-index: 20;
+            z-index: 150;
             background: rgba(0,0,0,0.5);
             border: 1px solid #00d2ff;
             color: #00d2ff;
@@ -146,9 +215,8 @@
         }
 
     </style>
-    
+   
     <!-- Libraries -->
-    <!-- Three.js -->
     <script async src="https://unpkg.com/es-module-shims@1.6.3/dist/es-module-shims.js"></script>
     <script type="importmap">
         {
@@ -158,7 +226,6 @@
             }
         }
     </script>
-    <!-- MediaPipe Hands -->
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
@@ -167,16 +234,19 @@
 </head>
 <body>
 
-    <div id="loading">INITIALIZING SYSTEM... ALLOW CAMERA</div>
-    
+    <div id="loading">INITIALIZING SENSORS...</div>
+   
     <button id="audio-btn">Initialize Audio System</button>
+
+    <!-- NEW: Cursor Element -->
+    <div id="hand-cursor"></div>
 
     <div id="hud">
         <div class="panel">
             <div class="panel-content">
-                <h1>System Controls</h1>
+                <h1>Holo-Nav Controls</h1>
                 <ul id="instructions-list">
-                    <li>☝️ Point to <span>Identify</span></li>
+                    <li>☝️ Point Cursor to <span>Target</span></li>
                     <li>👌 Pinch to <span>Grab & Move</span></li>
                     <li>👐 Two Hands to <span>Zoom</span></li>
                 </ul>
@@ -184,7 +254,12 @@
         </div>
     </div>
 
-    <video id="input-video"></video>
+    <!-- NEW: Visible Webcam Feed -->
+    <div class="cam-container">
+        <div class="cam-header">Sensor Feed</div>
+        <video id="input-video"></video>
+    </div>
+
     <div id="canvas-container"></div>
 
     <script type="module">
@@ -196,14 +271,10 @@
         // --- CONFIGURATION ---
         const CONFIG = {
             cameraZ: 100,
-            pinchThreshold: 0.05, // Distance between thumb and index
+            pinchThreshold: 0.05,
             zoomSensitivity: 0.5,
             dragSmoothness: 0.15,
             idleResetTime: 5000,
-            colors: {
-                bloom: 0xffffff,
-                highlight: 0x00d2ff
-            }
         };
 
         // --- GLOBAL VARIABLES ---
@@ -212,18 +283,19 @@
         let planetLabels = [];
         let stars;
         let raycaster = new THREE.Raycaster();
-        let mouse = new THREE.Vector2(); // Normalized device coordinates
+        let mouse = new THREE.Vector2();
         let isPinching = false;
         let grabbedObject = null;
-        let dragOffset = new THREE.Vector3();
         let targetGrabPosition = new THREE.Vector3();
-        let handCentroid = new THREE.Vector3();
         let lastHandDistance = null;
-        let instructionsVisible = true;
         let lastInteractionTime = Date.now();
         let handsResults = null;
-        let audioContext = null;
         let isAudioInit = false;
+       
+        // UI Elements
+        const cursorEl = document.getElementById('hand-cursor');
+        const hudEl = document.getElementById('hud');
+        const loadingEl = document.getElementById('loading');
 
         // Planet Data
         const solarSystemData = [
@@ -238,7 +310,58 @@
             { name: "Pluto", radius: 1.2, color: 0xDDDDDD, distance: 150, textureFn: 'noise' }
         ];
 
-        // --- PROCEDURAL TEXTURE GENERATION ---
+        // --- AUDIO ENGINE ---
+        class SpaceAudio {
+            constructor() {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                this.masterGain = this.ctx.createGain();
+                this.masterGain.gain.value = 0.3;
+                this.masterGain.connect(this.ctx.destination);
+                this.oscillators = [];
+            }
+            startDrone() {
+                if(this.ctx.state === 'suspended') this.ctx.resume();
+                const freqs = [55, 82.41, 110, 164.81];
+                freqs.forEach(freq => {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    const panner = this.ctx.createStereoPanner();
+                    osc.type = 'sine';
+                    osc.frequency.value = freq;
+                    gain.gain.value = 0.05;
+                    panner.pan.value = (Math.random() * 2) - 1;
+                    osc.connect(gain);
+                    gain.connect(panner);
+                    panner.connect(this.masterGain);
+                    osc.start();
+                    this.oscillators.push(osc);
+                });
+            }
+            playInteractSound(pitch = 400) {
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(pitch, this.ctx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(pitch * 2, this.ctx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.5);
+                osc.connect(gain);
+                gain.connect(this.masterGain);
+                osc.start();
+                osc.stop(this.ctx.currentTime + 0.5);
+            }
+        }
+        let audioSys;
+        document.getElementById('audio-btn').addEventListener('click', () => {
+            if(!isAudioInit) {
+                audioSys = new SpaceAudio();
+                audioSys.startDrone();
+                isAudioInit = true;
+                document.getElementById('audio-btn').style.display = 'none';
+            }
+        });
+
+        // --- TEXTURES ---
         function createPlanetTexture(type, colorHex) {
             const size = 512;
             const canvas = document.createElement('canvas');
@@ -246,11 +369,8 @@
             canvas.height = size;
             const ctx = canvas.getContext('2d');
             const color = new THREE.Color(colorHex);
-
-            // Base fill
             ctx.fillStyle = '#' + color.getHexString();
             ctx.fillRect(0, 0, size, size);
-
             if (type === 'noise') {
                 for(let i=0; i<3000; i++) {
                     ctx.fillStyle = `rgba(255,255,255, ${Math.random()*0.2})`;
@@ -268,116 +388,26 @@
                 ctx.fillStyle = grd;
                 ctx.fillRect(0,0,size,size);
             } else if (type === 'earth') {
-                 // Simple continent approximation
-                ctx.fillStyle = "#2e8b57"; // Green
+                ctx.fillStyle = "#2e8b57";
                 for(let i=0; i<20; i++) {
                     ctx.beginPath();
                     ctx.arc(Math.random()*size, Math.random()*size, Math.random()*100, 0, Math.PI*2);
                     ctx.fill();
                 }
             }
-
-            // Shadow/Edge gradient for 3D fake
             const grd = ctx.createRadialGradient(size/2, size/2, size/2, size/2, size/2, size);
             grd.addColorStop(0, "rgba(0,0,0,0)");
             grd.addColorStop(1, "rgba(0,0,0,0.5)");
             ctx.fillStyle = grd;
             ctx.fillRect(0,0,size,size);
-
-            const texture = new THREE.CanvasTexture(canvas);
-            return texture;
+            return new THREE.CanvasTexture(canvas);
         }
 
-        // --- AUDIO ENGINE (Generative) ---
-        class SpaceAudio {
-            constructor() {
-                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-                this.masterGain = this.ctx.createGain();
-                this.masterGain.gain.value = 0.3;
-                this.masterGain.connect(this.ctx.destination);
-                this.oscillators = [];
-            }
-
-            startDrone() {
-                if(this.ctx.state === 'suspended') this.ctx.resume();
-                
-                // Create a chord: Root, 5th, Octave
-                const freqs = [55, 82.41, 110, 164.81]; // A1, E2, A2, E3
-                
-                freqs.forEach(freq => {
-                    const osc = this.ctx.createOscillator();
-                    const gain = this.ctx.createGain();
-                    const panner = this.ctx.createStereoPanner();
-                    
-                    osc.type = 'sine';
-                    osc.frequency.value = freq;
-                    
-                    // LFO for subtle pitch drift
-                    const lfo = this.ctx.createOscillator();
-                    lfo.type = 'sine';
-                    lfo.frequency.value = 0.05 + Math.random() * 0.1;
-                    const lfoGain = this.ctx.createGain();
-                    lfoGain.gain.value = 2; // Hz depth
-                    lfo.connect(lfoGain);
-                    lfoGain.connect(osc.frequency);
-                    lfo.start();
-
-                    gain.gain.value = 0.05; // Low volume per voice
-                    
-                    // Slow amplitude modulation (swelling)
-                    const ampLfo = this.ctx.createOscillator();
-                    ampLfo.frequency.value = 0.1 + Math.random() * 0.2;
-                    const ampLfoGain = this.ctx.createGain();
-                    ampLfoGain.gain.value = 0.02;
-                    ampLfo.connect(ampLfoGain);
-                    ampLfoGain.connect(gain.gain);
-                    ampLfo.start();
-
-                    panner.pan.value = (Math.random() * 2) - 1;
-
-                    osc.connect(gain);
-                    gain.connect(panner);
-                    panner.connect(this.masterGain);
-                    
-                    osc.start();
-                    this.oscillators.push(osc);
-                });
-            }
-
-            playInteractSound(pitch = 400) {
-                const osc = this.ctx.createOscillator();
-                const gain = this.ctx.createGain();
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(pitch, this.ctx.currentTime);
-                osc.frequency.exponentialRampToValueAtTime(pitch * 2, this.ctx.currentTime + 0.1);
-                
-                gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.5);
-
-                osc.connect(gain);
-                gain.connect(this.masterGain);
-                osc.start();
-                osc.stop(this.ctx.currentTime + 0.5);
-            }
-        }
-        
-        let audioSys;
-        document.getElementById('audio-btn').addEventListener('click', () => {
-            if(!isAudioInit) {
-                audioSys = new SpaceAudio();
-                audioSys.startDrone();
-                isAudioInit = true;
-                document.getElementById('audio-btn').style.display = 'none';
-            }
-        });
-
-        // --- THREE.JS SETUP ---
+        // --- THREE.JS INIT ---
         function initThree() {
             const container = document.getElementById('canvas-container');
-
             scene = new THREE.Scene();
             scene.fog = new THREE.FogExp2(0x000000, 0.002);
-
             camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
             camera.position.set(0, 20, 120);
             camera.lookAt(0, 0, 0);
@@ -388,40 +418,29 @@
             renderer.toneMapping = THREE.ReinhardToneMapping;
             container.appendChild(renderer.domElement);
 
-            // Post Processing (Bloom)
             const renderScene = new RenderPass(scene, camera);
             const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
             bloomPass.threshold = 0;
-            bloomPass.strength = 1.5; // High glow
+            bloomPass.strength = 1.5;
             bloomPass.radius = 0.5;
-
             composer = new EffectComposer(renderer);
             composer.addPass(renderScene);
             composer.addPass(bloomPass);
 
-            // Lighting
             const ambientLight = new THREE.AmbientLight(0x404040, 2);
             scene.add(ambientLight);
-
             const sunLight = new THREE.PointLight(0xffaa00, 3, 300);
-            sunLight.position.set(0, 0, 0);
             scene.add(sunLight);
 
-            // Background Stars
             createStars();
-
-            // Planets
             createPlanets();
 
-            // Sun Mesh (Center)
+            // Sun
             const sunGeo = new THREE.SphereGeometry(15, 32, 32);
             const sunMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
-            const sun = new THREE.Mesh(sunGeo, sunMat);
-            scene.add(sun);
-            
-            // Labels
+            scene.add(new THREE.Mesh(sunGeo, sunMat));
+           
             setupLabels();
-
             window.addEventListener('resize', onWindowResize, false);
         }
 
@@ -429,11 +448,9 @@
             const starsGeometry = new THREE.BufferGeometry();
             const starsCount = 5000;
             const posArray = new Float32Array(starsCount * 3);
-
             for(let i = 0; i < starsCount * 3; i++) {
                 posArray[i] = (Math.random() - 0.5) * 500;
             }
-
             starsGeometry.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
             const starsMaterial = new THREE.PointsMaterial({ size: 0.7, color: 0xffffff, transparent: true, opacity: 0.8 });
             stars = new THREE.Points(starsGeometry, starsMaterial);
@@ -448,61 +465,49 @@
                     roughness: 0.7,
                     metalness: 0.2
                 });
-                
                 const mesh = new THREE.Mesh(geo, mat);
-                
-                // Random starting position on the "orbit" plane
                 const angle = Math.random() * Math.PI * 2;
                 mesh.position.set(Math.cos(angle) * data.distance, (Math.random()-0.5)*5, Math.sin(angle) * data.distance);
-                
-                mesh.userData = { 
-                    name: data.name, 
-                    originalColor: data.color,
+                mesh.userData = {
+                    name: data.name,
                     isHovered: false,
                     velocity: new THREE.Vector3(0,0,0)
                 };
-
-                // Saturn Ring
                 if (data.ring) {
                     const ringGeo = new THREE.RingGeometry(data.radius * 1.4, data.radius * 2.2, 64);
-                    const ringMat = new THREE.MeshBasicMaterial({ 
-                        color: 0xaa8833, 
-                        side: THREE.DoubleSide, 
-                        transparent: true, 
-                        opacity: 0.6 
+                    const ringMat = new THREE.MeshBasicMaterial({
+                        color: 0xaa8833,
+                        side: THREE.DoubleSide,
+                        transparent: true,
+                        opacity: 0.6
                     });
                     const ring = new THREE.Mesh(ringGeo, ringMat);
                     ring.rotation.x = Math.PI / 2;
                     mesh.add(ring);
                 }
-
                 planets.push(mesh);
                 scene.add(mesh);
             });
         }
 
         function setupLabels() {
-            const container = document.body;
             planets.forEach((planet, index) => {
                 const div = document.createElement('div');
                 div.className = 'planet-label';
                 div.innerText = planet.userData.name;
-                container.appendChild(div);
+                document.body.appendChild(div);
                 planetLabels.push(div);
             });
         }
 
-        // --- MEDIAPIPE HANDS SETUP ---
+        // --- MEDIAPIPE & LOGIC ---
         function onResults(results) {
             handsResults = results;
             updateInteraction();
         }
 
         const videoElement = document.getElementById('input-video');
-        const hands = new Hands({locateFile: (file) => {
-            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
-        }});
-
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
         hands.setOptions({
             maxNumHands: 2,
             modelComplexity: 1,
@@ -512,95 +517,100 @@
         hands.onResults(onResults);
 
         const cam = new Camera(videoElement, {
-            onFrame: async () => {
-                await hands.send({image: videoElement});
-            },
+            onFrame: async () => { await hands.send({image: videoElement}); },
             width: 640,
             height: 480
         });
 
-        // --- INTERACTION LOGIC ---
         function updateInteraction() {
             if (!handsResults || !handsResults.multiHandLandmarks || handsResults.multiHandLandmarks.length === 0) {
-                // No hands: Idle state
+                cursorEl.style.display = 'none'; // Hide cursor
                 handleIdle();
                 return;
             }
 
             resetIdleTimer();
-            document.getElementById('loading').style.display = 'none';
+            loadingEl.style.display = 'none';
+            cursorEl.style.display = 'block'; // Show cursor
 
             const numHands = handsResults.multiHandLandmarks.length;
 
             if (numHands === 2) {
-                // ZOOM MODE
                 handleZoom(handsResults.multiHandLandmarks);
-                releaseGrab(); // Safety release if we switch to 2 hands
+                releaseGrab();
+                // Just use first hand for cursor position visualization during zoom
+                updateCursorPosition(handsResults.multiHandLandmarks[0][8]);
             } else if (numHands === 1) {
-                // INTERACT MODE (Pointer / Grab)
                 handleSingleHand(handsResults.multiHandLandmarks[0]);
             }
         }
 
+        function updateCursorPosition(indexTip) {
+            // Mirror logic: Video is mirrored via CSS, so logic matches
+            // Tip X goes from 0 (left video) to 1 (right video)
+            // Screen goes from 0 (left) to window.innerWidth
+            // We need to invert X for natural "mirror" feel in logic if not handled by CSS logic
+           
+            // Raw Mapping for Visual Cursor
+            // Since the Video Element is scaleX(-1), the User sees their hand move Right on screen when they move Right physically.
+            // MediaPipe x=0 is Left of Image.
+            // If User moves Right, Image X increases (normal camera) or decreases (mirrored)?
+            // Default webcam: Move Right -> appears on Right side of image -> x approaches 1.
+           
+            const x = (1 - indexTip.x) * window.innerWidth; // Mirror X
+            const y = indexTip.y * window.innerHeight;
+
+            cursorEl.style.transform = `translate(${x}px, ${y}px)`;
+
+            // Update global mouse for Raycaster (Normalized -1 to 1)
+            mouse.x = (1 - indexTip.x) * 2 - 1;
+            mouse.y = -(indexTip.y * 2 - 1);
+        }
+
         function handleZoom(landmarksArray) {
-            const hand1 = landmarksArray[0][9]; // Middle knuckle
+            const hand1 = landmarksArray[0][9];
             const hand2 = landmarksArray[1][9];
-            
             const dist = Math.hypot(hand1.x - hand2.x, hand1.y - hand2.y);
-            
+           
             if (lastHandDistance !== null) {
                 const delta = lastHandDistance - dist;
-                // Move camera based on delta
-                const zoomSpeed = 80;
-                camera.position.z += delta * zoomSpeed;
-                camera.position.z = Math.max(20, Math.min(camera.position.z, 200)); // Clamp
+                camera.position.z += delta * 80;
+                camera.position.z = Math.max(20, Math.min(camera.position.z, 200));
             }
             lastHandDistance = dist;
+            cursorEl.classList.remove('pinching');
         }
 
         function handleSingleHand(landmarks) {
-            lastHandDistance = null; // Reset zoom state
-
-            // 1. Map Coordinates (Index Finger Tip)
+            lastHandDistance = null;
             const indexTip = landmarks[8];
             const thumbTip = landmarks[4];
 
-            // Convert to Normalized Device Coordinates (-1 to +1)
-            // Note: MediaPipe x is 0(left) to 1(right). Three.js x is -1(left) to 1(right).
-            // BUT Webcam is mirrored typically. So left hand moves right cursor.
-            // Let's invert X to make it feel natural (mirror mode).
-            mouse.x = -(indexTip.x * 2 - 1); 
-            mouse.y = -(indexTip.y * 2 - 1);
+            // 1. Update Visual Cursor
+            updateCursorPosition(indexTip);
 
             // 2. Pinch Detection
             const pinchDist = Math.hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y);
             const currentlyPinching = pinchDist < CONFIG.pinchThreshold;
 
-            // 3. Raycasting
+            // Update Cursor Style
+            if(currentlyPinching) cursorEl.classList.add('pinching');
+            else cursorEl.classList.remove('pinching');
+
+            // 3. Logic
             raycaster.setFromCamera(mouse, camera);
 
-            // Calculate intersection with invisible plane at grab depth or planets
             if (grabbedObject) {
-                // --- MOVING OBJECT ---
                 if (!currentlyPinching) {
                     releaseGrab();
                 } else {
-                    // Move object
-                    // We project the mouse ray to the object's current distance from camera
                     const dist = grabbedObject.position.distanceTo(camera.position);
                     raycaster.ray.at(dist, targetGrabPosition);
-                    
-                    // Smooth move (Lerp)
                     grabbedObject.position.lerp(targetGrabPosition, CONFIG.dragSmoothness);
-                    
-                    // Add some velocity effect (optional physics)
                     grabbedObject.userData.velocity.subVectors(targetGrabPosition, grabbedObject.position).multiplyScalar(0.1);
                 }
             } else {
-                // --- HOVERING / SEEKING ---
                 const intersects = raycaster.intersectObjects(planets);
-
-                // Reset hovers
                 planets.forEach(p => {
                     if(p.userData.isHovered) {
                         p.userData.isHovered = false;
@@ -611,23 +621,19 @@
                 if (intersects.length > 0) {
                     const hit = intersects[0].object;
                     hit.userData.isHovered = true;
-                    hit.material.emissive.setHex(0x333333); // Subtle glow
+                    hit.material.emissive.setHex(0x333333);
 
-                    // Check Grab Start
                     if (currentlyPinching && !isPinching) {
                         grabbedObject = hit;
                         if(isAudioInit) audioSys.playInteractSound(300);
-                        // Store offset if needed (simplifying to center-grab for this demo)
                     }
                 }
             }
-            
             isPinching = currentlyPinching;
         }
 
         function releaseGrab() {
             if (grabbedObject) {
-                 // Throw physics could be added here using velocity
                 grabbedObject = null;
                 if(isAudioInit) audioSys.playInteractSound(150);
             }
@@ -637,32 +643,25 @@
         function handleIdle() {
             lastHandDistance = null;
             if (grabbedObject) releaseGrab();
-            
-            // Check for UI Fade in
             if (Date.now() - lastInteractionTime > CONFIG.idleResetTime) {
-                document.getElementById('hud').style.opacity = '1';
+                hudEl.style.opacity = '1';
             }
         }
 
         function resetIdleTimer() {
             lastInteractionTime = Date.now();
-            document.getElementById('hud').style.opacity = '0.3'; // Dim when active
+            hudEl.style.opacity = '0.3';
         }
 
         function updateLabels() {
             planets.forEach((planet, i) => {
                 const label = planetLabels[i];
-                
-                // Project 3D pos to 2D screen
                 const tempV = new THREE.Vector3();
                 tempV.copy(planet.position);
                 tempV.project(camera);
-
                 const x = (tempV.x * .5 + .5) * window.innerWidth;
                 const y = (-(tempV.y * .5) + .5) * window.innerHeight;
-
-                // Visibility logic
-                const isVisible = (tempV.z < 1 && tempV.z > -1); // Not behind camera
+                const isVisible = (tempV.z < 1 && tempV.z > -1);
                 const isHovered = planet.userData.isHovered || planet === grabbedObject;
 
                 if (isVisible && isHovered) {
@@ -681,38 +680,23 @@
             composer.setSize(window.innerWidth, window.innerHeight);
         }
 
-        // --- MAIN LOOP ---
         function animate() {
             requestAnimationFrame(animate);
-
-            // 1. Idle Animation (Floating)
             const time = Date.now() * 0.0005;
             planets.forEach((p, i) => {
                 if (p !== grabbedObject) {
-                    // Gentle rotation
                     p.rotation.y += 0.005;
-                    // Gentle float
                     p.position.y += Math.sin(time + i) * 0.02;
                 } else {
-                    // Spin faster if grabbed
                     p.rotation.y += 0.05;
                     p.rotation.x += 0.02;
                 }
             });
-
-            // 2. Stars Parallax
-            if (stars) {
-                stars.rotation.y = time * 0.02;
-            }
-
-            // 3. UI Updates
+            if (stars) stars.rotation.y = time * 0.02;
             updateLabels();
-
-            // 4. Render
             composer.render();
         }
 
-        // --- STARTUP ---
         initThree();
         cam.start();
         animate();
