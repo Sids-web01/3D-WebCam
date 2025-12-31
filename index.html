@@ -3,54 +3,55 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>3D Hand-Interactive Particle System</title>
+    <title>Cinematic Hand-Controlled Particle System</title>
     <style>
-        body { margin: 0; overflow: hidden; background-color: #050505; font-family: sans-serif; }
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #020205;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
         canvas { display: block; }
-        #video-input { display: none; } /* Hide the raw webcam feed */
        
-        #ui {
+        #ui-layer {
             position: absolute;
             top: 20px;
-            left: 50%;
-            transform: translateX(-50%);
+            left: 20px;
+            color: rgba(255,255,255,0.7);
+            pointer-events: none;
             z-index: 10;
-            display: flex;
-            gap: 10px;
         }
-
-        button {
-            background: rgba(255, 255, 255, 0.1);
-            border: 1px solid rgba(255, 255, 255, 0.3);
-            color: white;
-            padding: 8px 16px;
-            cursor: pointer;
-            border-radius: 20px;
-            backdrop-filter: blur(5px);
-            transition: all 0.3s;
-            text-transform: uppercase;
-            font-size: 0.8rem;
-            letter-spacing: 1px;
-        }
-
-        button:hover, button.active {
-            background: white;
-            color: black;
-            box-shadow: 0 0 15px rgba(255, 255, 255, 0.5);
-        }
-
+        h1 { margin: 0; font-size: 1.2rem; text-transform: uppercase; letter-spacing: 2px; text-shadow: 0 0 10px rgba(0,255,255,0.5); }
+        .status { font-size: 0.9rem; margin-top: 5px; color: #00ffff; }
+       
         #loading {
             position: absolute;
-            top: 50%;
-            left: 50%;
+            top: 50%; left: 50%;
             transform: translate(-50%, -50%);
             color: white;
-            pointer-events: none;
+            font-size: 1.5rem;
             text-align: center;
+            transition: opacity 0.5s;
+        }
+       
+        /* Hide the video feed, we only want the data */
+        #input-video { display: none; }
+       
+        .hud-panel {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: rgba(255,255,255,0.5);
+            font-size: 0.8rem;
+            line-height: 1.6;
+            background: rgba(0,0,0,0.5);
+            padding: 15px;
+            border-left: 2px solid #00ffff;
+            backdrop-filter: blur(4px);
         }
     </style>
 
-    <!-- Import Maps for Three.js modules -->
+    <!-- Import Three.js -->
     <script type="importmap">
         {
             "imports": {
@@ -63,306 +64,424 @@
     <!-- MediaPipe Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
-    <div id="ui">
-        <button onclick="setShape('sphere')" class="active" id="btn-sphere">Sphere</button>
-        <button onclick="setShape('cube')" id="btn-cube">Cube</button>
-        <button onclick="setShape('heart')" id="btn-heart">Heart</button>
-        <button onclick="setShape('spiral')" id="btn-spiral">Spiral</button>
+    <div id="ui-layer">
+        <h1>Flux Particles</h1>
+        <div class="status" id="gesture-status">Waiting for camera...</div>
     </div>
 
-    <div id="loading">Initializing Camera & AI...<br>Please allow camera access.</div>
+    <div id="loading">Initialize AI Vision...<br><span style="font-size:1rem; opacity:0.7">Please allow camera access</span></div>
 
-    <!-- Hidden video element for MediaPipe processing -->
-    <video id="video-input"></video>
+    <div class="hud-panel">
+        ✋ <b>Open Palm:</b> Next Color<br>
+        ✊ <b>Fist:</b> Implode / Darken<br>
+        ☝️ <b>1 Finger:</b> Pulse<br>
+        ✌️ <b>2 Fingers:</b> Max Glow<br>
+        🤟 <b>3 Fingers:</b> Rainbow Mode<br>
+        🙌 <b>2 Hands:</b> Reset
+    </div>
+
+    <video id="input-video"></video>
 
     <script type="module">
         import * as THREE from 'three';
-        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
         // --- Configuration ---
-        const PARTICLE_COUNT = 20000;
-        const PARTICLE_SIZE = 0.15;
-        const INTERACTION_RADIUS = 3.5;
-        const MOUSE_FORCE = 1.5;
-        const RETURN_SPEED = 0.08; // How fast particles return to shape
-
-        // --- Globals ---
-        let scene, camera, renderer, particles, controls;
-        let positions, targetPositions;
-        let currentShape = 'sphere';
-       
-        // Hand tracking state
-        let handPosition = new THREE.Vector3(999, 999, 999); // Off-screen initially
-        let isHandDetected = false;
-
-        // --- 1. Helper: Create Particle Texture Programmatically ---
-        function createTexture() {
-            const canvas = document.createElement('canvas');
-            canvas.width = 32;
-            canvas.height = 32;
-            const context = canvas.getContext('2d');
-            const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
-            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
-            gradient.addColorStop(0.2, 'rgba(0, 255, 255, 0.6)');
-            gradient.addColorStop(0.5, 'rgba(0, 100, 255, 0.2)');
-            gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
-            context.fillStyle = gradient;
-            context.fillRect(0, 0, 32, 32);
-            const texture = new THREE.Texture(canvas);
-            texture.needsUpdate = true;
-            return texture;
-        }
-
-        // --- 2. Shape Generators ---
-        const shapes = {
-            sphere: (i) => {
-                const r = 4;
-                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
-                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
-                return {
-                    x: r * Math.cos(theta) * Math.sin(phi),
-                    y: r * Math.sin(theta) * Math.sin(phi),
-                    z: r * Math.cos(phi)
-                };
-            },
-            cube: (i) => {
-                const s = 5;
-                return {
-                    x: (Math.random() - 0.5) * s,
-                    y: (Math.random() - 0.5) * s,
-                    z: (Math.random() - 0.5) * s
-                };
-            },
-            heart: (i) => {
-                // Heart curve parametric equations
-                const t = (i / PARTICLE_COUNT) * Math.PI * 2;
-                // Distribute points randomly inside the heart volume roughly
-                const xBase = 16 * Math.pow(Math.sin(t), 3);
-                const yBase = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
-                const scale = 0.25;
-                const depth = (Math.random() - 0.5) * 4;
-                return {
-                    x: xBase * scale,
-                    y: yBase * scale,
-                    z: depth
-                };
-            },
-            spiral: (i) => {
-                const t = i * 0.01;
-                const r = 5;
-                // Torus knot / spiral logic
-                return {
-                    x: (Math.sin(t) * r) + (Math.cos(t * 3)),
-                    y: (i / PARTICLE_COUNT) * 10 - 5,
-                    z: (Math.cos(t) * r) + (Math.sin(t * 3))
-                };
-            }
+        const CONFIG = {
+            particleCount: 20000,
+            baseSize: 0.12,
+            shapeChangeInterval: 8000, // ms
+            lerpSpeed: 0.05, // Position smoothing
+            colorSpeed: 0.03 // Color blending speed
         };
 
-        // --- 3. Three.js Initialization ---
+        // --- State Management ---
+        const state = {
+            gesture: 'None',
+            fingerCount: 0,
+            handsDetected: 0,
+           
+            // Visual Targets
+            colorPalette: 0,
+            isRainbow: false,
+            implosion: 0, // 0 = expanded, 1 = compressed
+            pulseActive: false,
+            glowIntensity: 1.0,
+           
+            // Time tracking
+            time: 0,
+            lastShapeChange: 0,
+            currentShapeIndex: 0
+        };
+
+        const PALETTES = [
+            [new THREE.Color('#00ffff'), new THREE.Color('#0044ff')], // Cyan/Blue
+            [new THREE.Color('#ff00ff'), new THREE.Color('#4400ff')], // Purple/Pink
+            [new THREE.Color('#ffaa00'), new THREE.Color('#ff0000')], // Gold/Red
+            [new THREE.Color('#00ffaa'), new THREE.Color('#ffffff')], // Mint/White
+        ];
+
+        // --- Globals ---
+        let scene, camera, renderer, particles, geometry, material;
+        let positionsOriginal = []; // To store shape definitions
+        let positionsCurrent = [];
+        let colorsCurrent = [];
+        let targetShapePositions = new Float32Array(CONFIG.particleCount * 3);
+
+        // --- 1. Three.js Setup ---
         function initThree() {
             scene = new THREE.Scene();
-            scene.fog = new THREE.FogExp2(0x050505, 0.02);
+            scene.fog = new THREE.FogExp2(0x020205, 0.035);
 
             camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-            camera.position.z = 12;
+            camera.position.z = 15;
 
-            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
             renderer.setSize(window.innerWidth, window.innerHeight);
             renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
             document.body.appendChild(renderer.domElement);
 
-            controls = new OrbitControls(camera, renderer.domElement);
-            controls.enableDamping = true;
-            controls.dampingFactor = 0.05;
+            // Create Texture Programmatically (Soft Glow)
+            const canvas = document.createElement('canvas');
+            canvas.width = 32; canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+            grad.addColorStop(0, 'rgba(255,255,255,1)');
+            grad.addColorStop(0.4, 'rgba(255,255,255,0.2)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0,0,32,32);
+            const texture = new THREE.CanvasTexture(canvas);
 
-            // Geometry setup
-            const geometry = new THREE.BufferGeometry();
-            positions = new Float32Array(PARTICLE_COUNT * 3);
-            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+            // Geometry
+            geometry = new THREE.BufferGeometry();
+            positionsCurrent = new Float32Array(CONFIG.particleCount * 3);
+            colorsCurrent = new Float32Array(CONFIG.particleCount * 3);
 
-            // Initial positions (Sphere)
-            for (let i = 0; i < PARTICLE_COUNT; i++) {
-                const coords = shapes['sphere'](i);
-                positions[i * 3] = coords.x;
-                positions[i * 3 + 1] = coords.y;
-                positions[i * 3 + 2] = coords.z;
-                targetPositions[i * 3] = coords.x;
-                targetPositions[i * 3 + 1] = coords.y;
-                targetPositions[i * 3 + 2] = coords.z;
+            // Initialize random positions
+            for(let i=0; i<CONFIG.particleCount*3; i++) {
+                positionsCurrent[i] = (Math.random() - 0.5) * 50;
+                colorsCurrent[i] = 1;
             }
 
-            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('position', new THREE.BufferAttribute(positionsCurrent, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colorsCurrent, 3));
 
-            const material = new THREE.PointsMaterial({
-                size: PARTICLE_SIZE,
-                map: createTexture(),
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
+            material = new THREE.PointsMaterial({
+                size: CONFIG.baseSize,
+                map: texture,
                 transparent: true,
-                color: 0x00ffff
+                opacity: 0.8,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
             });
 
             particles = new THREE.Points(geometry, material);
             scene.add(particles);
+           
+            // Set initial shape
+            generateShape('sphere');
 
-            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
         }
 
-        function onWindowResize() {
-            camera.aspect = window.innerWidth / window.innerHeight;
-            camera.updateProjectionMatrix();
-            renderer.setSize(window.innerWidth, window.innerHeight);
+        // --- 2. Shape Generators ---
+        function generateShape(type) {
+            const arr = targetShapePositions;
+            const count = CONFIG.particleCount;
+
+            if (type === 'sphere') {
+                const radius = 6;
+                for(let i=0; i<count; i++) {
+                    const phi = Math.acos(-1 + (2 * i) / count);
+                    const theta = Math.sqrt(count * Math.PI) * phi;
+                    arr[i*3] = radius * Math.cos(theta) * Math.sin(phi);
+                    arr[i*3+1] = radius * Math.sin(theta) * Math.sin(phi);
+                    arr[i*3+2] = radius * Math.cos(phi);
+                }
+            }
+            else if (type === 'cube') {
+                const size = 7;
+                for(let i=0; i<count; i++) {
+                    arr[i*3] = (Math.random() - 0.5) * size * 2;
+                    arr[i*3+1] = (Math.random() - 0.5) * size * 2;
+                    arr[i*3+2] = (Math.random() - 0.5) * size * 2;
+                }
+            }
+            else if (type === 'heart') {
+                const scale = 0.35;
+                for(let i=0; i<count; i++) {
+                    const t = (i / count) * Math.PI * 2; // Basic distribution
+                    // Random point inside volume approximation
+                    const r = Math.random() * Math.PI * 2;
+                    const h = Math.random() * 2 - 1;
+                   
+                    // Parametric Heart
+                    let x = 16 * Math.pow(Math.sin(r), 3);
+                    let y = 13 * Math.cos(r) - 5 * Math.cos(2*r) - 2 * Math.cos(3*r) - Math.cos(4*r);
+                    let z = h * 4;
+
+                    // Add some noise to fill volume
+                    x += (Math.random()-0.5);
+                    y += (Math.random()-0.5);
+
+                    arr[i*3] = x * scale;
+                    arr[i*3+1] = y * scale;
+                    arr[i*3+2] = z;
+                }
+            }
+            else if (type === 'spiral') {
+                for(let i=0; i<count; i++) {
+                    const t = i * 0.02;
+                    const r = 4 + Math.sin(i * 0.01) * 2;
+                    arr[i*3] = Math.cos(t) * r;
+                    arr[i*3+1] = (i / count) * 14 - 7;
+                    arr[i*3+2] = Math.sin(t) * r;
+                }
+            }
         }
 
-        // --- 4. Animation Loop & Physics ---
+        const shapes = ['sphere', 'heart', 'spiral', 'cube'];
+
+        // --- 3. Animation Loop ---
         function animate() {
             requestAnimationFrame(animate);
+           
+            const time = Date.now() * 0.001;
+            state.time = time;
 
-            controls.update();
-
-            const positionsAttr = particles.geometry.attributes.position;
-            const array = positionsAttr.array;
-
-            // Update particles
-            for (let i = 0; i < PARTICLE_COUNT; i++) {
-                const ix = i * 3;
-                const iy = i * 3 + 1;
-                const iz = i * 3 + 2;
-
-                // 1. Morphing Logic: Move towards target shape
-                let tx = targetPositions[ix];
-                let ty = targetPositions[iy];
-                let tz = targetPositions[iz];
-
-                // 2. Interaction Logic: Hand Repulsion
-                if (isHandDetected) {
-                    const dx = array[ix] - handPosition.x;
-                    const dy = array[iy] - handPosition.y;
-                    const dz = array[iz] - handPosition.z;
-                    const distSq = dx * dx + dy * dy + dz * dz;
-
-                    if (distSq < INTERACTION_RADIUS * INTERACTION_RADIUS) {
-                        const dist = Math.sqrt(distSq);
-                        const force = (INTERACTION_RADIUS - dist) / INTERACTION_RADIUS;
-                       
-                        // Push away from target position based on hand
-                        tx += (dx / dist) * force * 5.0;
-                        ty += (dy / dist) * force * 5.0;
-                        tz += (dz / dist) * force * 5.0;
-                    }
-                }
-
-                // 3. Apply Smooth movement (Lerp)
-                array[ix] += (tx - array[ix]) * RETURN_SPEED;
-                array[iy] += (ty - array[iy]) * RETURN_SPEED;
-                array[iz] += (tz - array[iz]) * RETURN_SPEED;
+            // --- A. Auto-Morph Shapes ---
+            if (Date.now() - state.lastShapeChange > CONFIG.shapeChangeInterval) {
+                state.lastShapeChange = Date.now();
+                state.currentShapeIndex = (state.currentShapeIndex + 1) % shapes.length;
+                generateShape(shapes[state.currentShapeIndex]);
             }
 
-            positionsAttr.needsUpdate = true;
+            // --- B. Particle Logic ---
+            const positions = particles.geometry.attributes.position.array;
+            const colors = particles.geometry.attributes.color.array;
+
+            // Get target colors based on palette
+            const color1 = PALETTES[state.colorPalette][0];
+            const color2 = PALETTES[state.colorPalette][1];
+
+            // Pulse Logic (1 Finger)
+            const pulseFactor = state.pulseActive ? (Math.sin(time * 15) * 0.15 + 1.1) : 1.0;
            
-            // Slow rotation of the whole system
-            particles.rotation.y += 0.001;
+            // Implosion Logic (Fist) - lerp towards center
+            const targetImplosion = state.gesture === 'Fist' ? 0.8 : 0;
+            state.implosion += (targetImplosion - state.implosion) * 0.1;
+            const contraction = 1.0 - state.implosion;
+
+            // Glow Size Logic (2 Fingers)
+            const targetSize = (state.gesture === 'Peace' ? CONFIG.baseSize * 2.5 : CONFIG.baseSize) * pulseFactor;
+            material.size += (targetSize - material.size) * 0.1;
+
+            // Loop Particles
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const ix = i * 3;
+               
+                // 1. Movement Interpolation
+                // Base target position
+                let tx = targetShapePositions[ix];
+                let ty = targetShapePositions[ix+1];
+                let tz = targetShapePositions[ix+2];
+
+                // Add "Breathing" noise
+                tx += Math.sin(time + ty) * 0.1;
+                ty += Math.cos(time + tx) * 0.1;
+
+                // Apply Implosion (pull to 0,0,0)
+                tx *= contraction;
+                ty *= contraction;
+                tz *= contraction;
+
+                // Move current pos towards target
+                positions[ix] += (tx - positions[ix]) * CONFIG.lerpSpeed;
+                positions[ix+1] += (ty - positions[ix+1]) * CONFIG.lerpSpeed;
+                positions[ix+2] += (tz - positions[ix+2]) * CONFIG.lerpSpeed;
+
+                // 2. Color Calculation
+                let r, g, b;
+
+                if (state.isRainbow) {
+                    // Rainbow Mode (3 Fingers)
+                    const hue = (time * 0.2 + (positions[ix+1] * 0.1)) % 1;
+                    const color = new THREE.Color().setHSL(hue, 1.0, 0.5);
+                    r = color.r; g = color.g; b = color.b;
+                } else {
+                    // Gradient Theme Mode
+                    const ratio = (positions[ix+1] + 5) / 10; // Normalized height roughly
+                    const mixed = color1.clone().lerp(color2, Math.max(0, Math.min(1, ratio)));
+                    r = mixed.r; g = mixed.g; b = mixed.b;
+                }
+               
+                // Darken if imploding
+                if (state.implosion > 0.1) {
+                    const darkFactor = 1 - state.implosion;
+                    r *= darkFactor; g *= darkFactor; b *= darkFactor;
+                }
+
+                // Smoothly update color buffer
+                colors[ix] += (r - colors[ix]) * CONFIG.colorSpeed;
+                colors[ix+1] += (g - colors[ix+1]) * CONFIG.colorSpeed;
+                colors[ix+2] += (b - colors[ix+2]) * CONFIG.colorSpeed;
+            }
+
+            particles.geometry.attributes.position.needsUpdate = true;
+            particles.geometry.attributes.color.needsUpdate = true;
+
+            // Cinematic Camera Drift
+            const driftTime = time * 0.2;
+            camera.position.x = Math.sin(driftTime) * 15;
+            camera.position.z = Math.cos(driftTime) * 15;
+            camera.lookAt(0, 0, 0);
 
             renderer.render(scene, camera);
         }
 
-        // --- 5. MediaPipe Integration ---
-        function setupMediaPipe() {
-            const videoElement = document.getElementById('video-input');
+        // --- 4. Gesture Recognition ---
+       
+        let lastPaletteSwap = 0;
 
+        function handleGestures(results) {
+            state.handsDetected = results.multiHandLandmarks ? results.multiHandLandmarks.length : 0;
+           
+            // Default Reset
+            state.gesture = "None";
+            state.pulseActive = false;
+            state.isRainbow = false;
+           
+            if (state.handsDetected === 0) {
+                document.getElementById('gesture-status').innerText = "No Hand Detected";
+                document.getElementById('gesture-status').style.color = "#555";
+                return;
+            }
+
+            // Two Hands -> Reset
+            if (state.handsDetected === 2) {
+                state.gesture = "Reset";
+                state.colorPalette = 0;
+                state.currentShapeIndex = 0;
+                generateShape(shapes[0]);
+                document.getElementById('gesture-status').innerText = "🙌 Reset System";
+                document.getElementById('gesture-status').style.color = "#ffffff";
+                return;
+            }
+
+            // Analyze First Hand
+            const landmarks = results.multiHandLandmarks[0];
+            const fingers = countFingers(landmarks);
+            state.fingerCount = fingers;
+
+            let statusText = "";
+            let statusColor = "#ffffff";
+
+            // Map Gestures
+            if (fingers === 0) {
+                state.gesture = "Fist";
+                statusText = "✊ Fist: Implode";
+                statusColor = "#ff5555";
+            } else if (fingers === 1) {
+                state.gesture = "One";
+                state.pulseActive = true;
+                statusText = "☝️ 1 Finger: Pulse";
+                statusColor = "#ffff00";
+            } else if (fingers === 2) {
+                state.gesture = "Peace";
+                statusText = "✌️ Peace: Max Bloom";
+                statusColor = "#00ff00";
+            } else if (fingers === 3) {
+                state.gesture = "Three";
+                state.isRainbow = true;
+                statusText = "🤟 3 Fingers: Rainbow";
+                statusColor = "#ff00ff";
+            } else if (fingers === 5) {
+                state.gesture = "Open";
+                statusText = "✋ Open Palm: Cycle Color";
+                statusColor = "#00ffff";
+               
+                // Debounce Color Swap
+                if (Date.now() - lastPaletteSwap > 1000) {
+                    state.colorPalette = (state.colorPalette + 1) % PALETTES.length;
+                    lastPaletteSwap = Date.now();
+                }
+            } else {
+                statusText = `Fingers: ${fingers}`;
+            }
+
+            const statusEl = document.getElementById('gesture-status');
+            statusEl.innerText = statusText;
+            statusEl.style.color = statusColor;
+        }
+
+        function countFingers(landmarks) {
+            let count = 0;
+            // Thumb: Compare x position of tip vs knuckle (IP) - simplistic check, depends on handedness
+            // A safer generic check for thumb is checking distance to other fingers or using angle,
+            // but for simplicity in this demo, we check if thumb tip is far from wrist compared to base.
+            // Actually, simpler logic: check y of tip vs y of lower joint for fingers.
+           
+            // Index (8 vs 6)
+            if (landmarks[8].y < landmarks[6].y) count++;
+            // Middle (12 vs 10)
+            if (landmarks[12].y < landmarks[10].y) count++;
+            // Ring (16 vs 14)
+            if (landmarks[16].y < landmarks[14].y) count++;
+            // Pinky (20 vs 18)
+            if (landmarks[20].y < landmarks[18].y) count++;
+           
+            // Thumb is tricky. Let's check if tip (4) is extended away from palm center (average of 5,9,13,17)
+            // Or simple x comparison based on hand side.
+            // Simplified: If thumb tip x is further out than joint x.
+            // Assuming right hand facing camera: Thumb tip x < Thumb IP x
+            // To make it robust for both hands without complex logic, let's just use "extended" heuristic
+            // If thumb tip is higher than index base (mcp), count it (open palm context)
+            if (landmarks[4].y < landmarks[5].y) count++;
+
+            return count;
+        }
+
+        // --- 5. MediaPipe Init ---
+        function setupMediaPipe() {
+            const videoEl = document.getElementById('input-video');
             const hands = new Hands({locateFile: (file) => {
                 return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
             }});
 
             hands.setOptions({
-                maxNumHands: 1,
+                maxNumHands: 2,
                 modelComplexity: 1,
-                minDetectionConfidence: 0.5,
-                minTrackingConfidence: 0.5
+                minDetectionConfidence: 0.7,
+                minTrackingConfidence: 0.6
             });
 
-            hands.onResults(onHandsResults);
+            hands.onResults(handleGestures);
 
-            const cameraUtils = new Camera(videoElement, {
+            const camera = new Camera(videoEl, {
                 onFrame: async () => {
-                    await hands.send({image: videoElement});
+                    await hands.send({image: videoEl});
                 },
                 width: 640,
                 height: 480
             });
 
-            cameraUtils.start()
-                .then(() => document.getElementById('loading').style.display = 'none')
+            camera.start()
+                .then(() => {
+                    document.getElementById('loading').style.display = 'none';
+                })
                 .catch(err => {
-                    console.error(err);
-                    document.getElementById('loading').innerText = "Error accessing camera.";
+                    document.getElementById('loading').innerHTML = "Error: Camera Access Denied<br>Check permissions.";
                 });
         }
-
-        function onHandsResults(results) {
-            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-                isHandDetected = true;
-                const landmarks = results.multiHandLandmarks[0];
-               
-                // Get Index Finger Tip (Landmark 8)
-                const indexTip = landmarks[8];
-               
-                // Map 2D normalized coordinates to 3D World Space (Approximation)
-                // We project onto a plane at z=0 (or somewhat dynamic z based on hand size)
-               
-                // Convert normalized (0 to 1) to NDC (-1 to 1)
-                // Note: MediaPipe x is 0(left) to 1(right). Three.js is -1(left) to 1(right).
-                // MediaPipe y is 0(top) to 1(bottom). Three.js is 1(top) to -1(bottom).
-               
-                const ndcX = -(indexTip.x * 2 - 1); // Flip X for mirror effect
-                const ndcY = -(indexTip.y * 2 - 1);
-
-                // Unproject logic
-                const vector = new THREE.Vector3(ndcX, ndcY, 0.5);
-                vector.unproject(camera);
-               
-                const dir = vector.sub(camera.position).normalize();
-                const distance = -camera.position.z / dir.z; // Project to Z=0 plane
-                const pos = camera.position.clone().add(dir.multiplyScalar(distance));
-               
-                handPosition.set(pos.x, pos.y, pos.z);
-            } else {
-                isHandDetected = false;
-            }
-        }
-
-        // --- 6. UI Logic ---
-        window.setShape = function(shapeName) {
-            if (!shapes[shapeName]) return;
-            currentShape = shapeName;
-
-            // Update UI buttons
-            document.querySelectorAll('button').forEach(btn => btn.classList.remove('active'));
-            document.getElementById(`btn-${shapeName}`).classList.add('active');
-           
-            // Recalculate target positions
-            for (let i = 0; i < PARTICLE_COUNT; i++) {
-                const coords = shapes[shapeName](i);
-                targetPositions[i * 3] = coords.x;
-                targetPositions[i * 3 + 1] = coords.y;
-                targetPositions[i * 3 + 2] = coords.z;
-            }
-
-            // Change color slightly based on shape
-            const colorMap = {
-                sphere: 0x00ffff,
-                cube: 0xff00ff,
-                heart: 0xff3333,
-                spiral: 0xccff00
-            };
-            if(particles) particles.material.color.setHex(colorMap[shapeName]);
-        };
 
         // --- Run ---
         initThree();
