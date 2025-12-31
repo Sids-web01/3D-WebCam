@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Hand-Interactive Particle System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: sans-serif; }
+        canvas { display: block; }
+        #video-input { display: none; } /* Hide the raw webcam feed */
+       
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            display: flex;
+            gap: 10px;
+        }
+
+        button {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            color: white;
+            padding: 8px 16px;
+            cursor: pointer;
+            border-radius: 20px;
+            backdrop-filter: blur(5px);
+            transition: all 0.3s;
+            text-transform: uppercase;
+            font-size: 0.8rem;
+            letter-spacing: 1px;
+        }
+
+        button:hover, button.active {
+            background: white;
+            color: black;
+            box-shadow: 0 0 15px rgba(255, 255, 255, 0.5);
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            pointer-events: none;
+            text-align: center;
+        }
+    </style>
+
+    <!-- Import Maps for Three.js modules -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <!-- MediaPipe Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="ui">
+        <button onclick="setShape('sphere')" class="active" id="btn-sphere">Sphere</button>
+        <button onclick="setShape('cube')" id="btn-cube">Cube</button>
+        <button onclick="setShape('heart')" id="btn-heart">Heart</button>
+        <button onclick="setShape('spiral')" id="btn-spiral">Spiral</button>
+    </div>
+
+    <div id="loading">Initializing Camera & AI...<br>Please allow camera access.</div>
+
+    <!-- Hidden video element for MediaPipe processing -->
+    <video id="video-input"></video>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- Configuration ---
+        const PARTICLE_COUNT = 20000;
+        const PARTICLE_SIZE = 0.15;
+        const INTERACTION_RADIUS = 3.5;
+        const MOUSE_FORCE = 1.5;
+        const RETURN_SPEED = 0.08; // How fast particles return to shape
+
+        // --- Globals ---
+        let scene, camera, renderer, particles, controls;
+        let positions, targetPositions;
+        let currentShape = 'sphere';
+       
+        // Hand tracking state
+        let handPosition = new THREE.Vector3(999, 999, 999); // Off-screen initially
+        let isHandDetected = false;
+
+        // --- 1. Helper: Create Particle Texture Programmatically ---
+        function createTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const context = canvas.getContext('2d');
+            const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            gradient.addColorStop(0.2, 'rgba(0, 255, 255, 0.6)');
+            gradient.addColorStop(0.5, 'rgba(0, 100, 255, 0.2)');
+            gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            context.fillStyle = gradient;
+            context.fillRect(0, 0, 32, 32);
+            const texture = new THREE.Texture(canvas);
+            texture.needsUpdate = true;
+            return texture;
+        }
+
+        // --- 2. Shape Generators ---
+        const shapes = {
+            sphere: (i) => {
+                const r = 4;
+                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                return {
+                    x: r * Math.cos(theta) * Math.sin(phi),
+                    y: r * Math.sin(theta) * Math.sin(phi),
+                    z: r * Math.cos(phi)
+                };
+            },
+            cube: (i) => {
+                const s = 5;
+                return {
+                    x: (Math.random() - 0.5) * s,
+                    y: (Math.random() - 0.5) * s,
+                    z: (Math.random() - 0.5) * s
+                };
+            },
+            heart: (i) => {
+                // Heart curve parametric equations
+                const t = (i / PARTICLE_COUNT) * Math.PI * 2;
+                // Distribute points randomly inside the heart volume roughly
+                const xBase = 16 * Math.pow(Math.sin(t), 3);
+                const yBase = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                const scale = 0.25;
+                const depth = (Math.random() - 0.5) * 4;
+                return {
+                    x: xBase * scale,
+                    y: yBase * scale,
+                    z: depth
+                };
+            },
+            spiral: (i) => {
+                const t = i * 0.01;
+                const r = 5;
+                // Torus knot / spiral logic
+                return {
+                    x: (Math.sin(t) * r) + (Math.cos(t * 3)),
+                    y: (i / PARTICLE_COUNT) * 10 - 5,
+                    z: (Math.cos(t) * r) + (Math.sin(t * 3))
+                };
+            }
+        };
+
+        // --- 3. Three.js Initialization ---
+        function initThree() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x050505, 0.02);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 12;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+
+            // Geometry setup
+            const geometry = new THREE.BufferGeometry();
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+            // Initial positions (Sphere)
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const coords = shapes['sphere'](i);
+                positions[i * 3] = coords.x;
+                positions[i * 3 + 1] = coords.y;
+                positions[i * 3 + 2] = coords.z;
+                targetPositions[i * 3] = coords.x;
+                targetPositions[i * 3 + 1] = coords.y;
+                targetPositions[i * 3 + 2] = coords.z;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: PARTICLE_SIZE,
+                map: createTexture(),
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                transparent: true,
+                color: 0x00ffff
+            });
+
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 4. Animation Loop & Physics ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            controls.update();
+
+            const positionsAttr = particles.geometry.attributes.position;
+            const array = positionsAttr.array;
+
+            // Update particles
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const ix = i * 3;
+                const iy = i * 3 + 1;
+                const iz = i * 3 + 2;
+
+                // 1. Morphing Logic: Move towards target shape
+                let tx = targetPositions[ix];
+                let ty = targetPositions[iy];
+                let tz = targetPositions[iz];
+
+                // 2. Interaction Logic: Hand Repulsion
+                if (isHandDetected) {
+                    const dx = array[ix] - handPosition.x;
+                    const dy = array[iy] - handPosition.y;
+                    const dz = array[iz] - handPosition.z;
+                    const distSq = dx * dx + dy * dy + dz * dz;
+
+                    if (distSq < INTERACTION_RADIUS * INTERACTION_RADIUS) {
+                        const dist = Math.sqrt(distSq);
+                        const force = (INTERACTION_RADIUS - dist) / INTERACTION_RADIUS;
+                       
+                        // Push away from target position based on hand
+                        tx += (dx / dist) * force * 5.0;
+                        ty += (dy / dist) * force * 5.0;
+                        tz += (dz / dist) * force * 5.0;
+                    }
+                }
+
+                // 3. Apply Smooth movement (Lerp)
+                array[ix] += (tx - array[ix]) * RETURN_SPEED;
+                array[iy] += (ty - array[iy]) * RETURN_SPEED;
+                array[iz] += (tz - array[iz]) * RETURN_SPEED;
+            }
+
+            positionsAttr.needsUpdate = true;
+           
+            // Slow rotation of the whole system
+            particles.rotation.y += 0.001;
+
+            renderer.render(scene, camera);
+        }
+
+        // --- 5. MediaPipe Integration ---
+        function setupMediaPipe() {
+            const videoElement = document.getElementById('video-input');
+
+            const hands = new Hands({locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }});
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults(onHandsResults);
+
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 640,
+                height: 480
+            });
+
+            cameraUtils.start()
+                .then(() => document.getElementById('loading').style.display = 'none')
+                .catch(err => {
+                    console.error(err);
+                    document.getElementById('loading').innerText = "Error accessing camera.";
+                });
+        }
+
+        function onHandsResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                isHandDetected = true;
+                const landmarks = results.multiHandLandmarks[0];
+               
+                // Get Index Finger Tip (Landmark 8)
+                const indexTip = landmarks[8];
+               
+                // Map 2D normalized coordinates to 3D World Space (Approximation)
+                // We project onto a plane at z=0 (or somewhat dynamic z based on hand size)
+               
+                // Convert normalized (0 to 1) to NDC (-1 to 1)
+                // Note: MediaPipe x is 0(left) to 1(right). Three.js is -1(left) to 1(right).
+                // MediaPipe y is 0(top) to 1(bottom). Three.js is 1(top) to -1(bottom).
+               
+                const ndcX = -(indexTip.x * 2 - 1); // Flip X for mirror effect
+                const ndcY = -(indexTip.y * 2 - 1);
+
+                // Unproject logic
+                const vector = new THREE.Vector3(ndcX, ndcY, 0.5);
+                vector.unproject(camera);
+               
+                const dir = vector.sub(camera.position).normalize();
+                const distance = -camera.position.z / dir.z; // Project to Z=0 plane
+                const pos = camera.position.clone().add(dir.multiplyScalar(distance));
+               
+                handPosition.set(pos.x, pos.y, pos.z);
+            } else {
+                isHandDetected = false;
+            }
+        }
+
+        // --- 6. UI Logic ---
+        window.setShape = function(shapeName) {
+            if (!shapes[shapeName]) return;
+            currentShape = shapeName;
+
+            // Update UI buttons
+            document.querySelectorAll('button').forEach(btn => btn.classList.remove('active'));
+            document.getElementById(`btn-${shapeName}`).classList.add('active');
+           
+            // Recalculate target positions
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const coords = shapes[shapeName](i);
+                targetPositions[i * 3] = coords.x;
+                targetPositions[i * 3 + 1] = coords.y;
+                targetPositions[i * 3 + 2] = coords.z;
+            }
+
+            // Change color slightly based on shape
+            const colorMap = {
+                sphere: 0x00ffff,
+                cube: 0xff00ff,
+                heart: 0xff3333,
+                spiral: 0xccff00
+            };
+            if(particles) particles.material.color.setHex(colorMap[shapeName]);
+        };
+
+        // --- Run ---
+        initThree();
+        setupMediaPipe();
+        animate();
+
+    </script>
+</body>
+</html>
